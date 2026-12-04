@@ -1,4 +1,4 @@
-"""List local git branches that are merged into the default branch, and delete them safely."""
+"""List local git branches that are merged or whose upstream is gone, and delete them safely."""
 
 import argparse
 import os
@@ -13,6 +13,7 @@ from importlib.metadata import version
 # worktree path can contain.
 FORMAT = (
     "%(refname:lstrip=2)%00%(objectname)%00%(worktreepath)%00"
+    "%(upstream:remotename)%00%(upstream:track)%00"
     "%(committerdate:relative)%00%(contents:subject)%00"
 )
 
@@ -26,6 +27,7 @@ class Branch:
     name: str
     commit: str
     checked_out: bool
+    gone: bool  # the branch it tracks on a remote no longer exists
     age: str
     subject: str
 
@@ -63,8 +65,8 @@ def local_branches(repo: str) -> list[Branch]:
     output = git(repo, "for-each-ref", f"--format={FORMAT}", "refs/heads/").stdout
     records = (record.split("\0") for record in output.split("\0\n") if record)
     return [
-        Branch(name, commit, bool(worktree), age, subject)
-        for name, commit, worktree, age, subject in records
+        Branch(name, commit, bool(worktree), remote != "." and track == "[gone]", age, subject)
+        for name, commit, worktree, remote, track, age, subject in records
     ]
 
 
@@ -103,15 +105,20 @@ def merged_into(repo: str, branch: str) -> set[str]:
     return set(git(repo, *args, "refs/heads/").stdout.split("\n"))
 
 
-def render(title: str, branches: list[Branch]) -> str:
-    names = [printable(branch.name) for branch in branches]  # aligned as they will be shown
-    name_width = max(len(name) for name in names)
-    age_width = max(len(branch.age) for branch in branches)
-    rows = [
-        f"  {name:<{name_width}}  {branch.age:<{age_width}}  {branch.subject}".rstrip()
-        for name, branch in zip(names, branches, strict=True)
-    ]
-    return printable("\n".join([f"{title}:", *rows]))
+def render(sections: dict[str, list[Branch]]) -> str:
+    """One titled block per non-empty section, with columns aligned across all of them."""
+    listed = [branch for branches in sections.values() for branch in branches]
+    name_width = max(len(printable(branch.name)) for branch in listed)
+    age_width = max(len(branch.age) for branch in listed)
+    lines = []
+    for title, branches in sections.items():
+        if branches:
+            lines.append(f"{title}:")
+        for branch in branches:
+            name = printable(branch.name)
+            row = f"  {name:<{name_width}}  {branch.age:<{age_width}}  {branch.subject}"
+            lines.append(row.rstrip())
+    return printable("\n".join(lines))
 
 
 def confirm(question: str) -> bool:
@@ -125,7 +132,7 @@ def confirm(question: str) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def delete(repo: str, branch: Branch) -> bool:
+def delete(repo: str, branch: Branch, force: bool) -> bool:
     sys.stdout.flush()  # so that a pipe gets the listing before git's messages on stderr
     # Only delete the commit that was listed: the branch may have moved since, or its name may
     # resolve through another branch's file on a case-insensitive file system.
@@ -134,9 +141,9 @@ def delete(repo: str, branch: Branch) -> bool:
         reason = "it does not point to the commit that was listed"
         print(printable(f"git-cleaner: skipped {branch.name}: {reason}"), file=sys.stderr)
         return False
-    # git refuses to delete a branch that is not merged into its upstream, or into HEAD when the
-    # upstream is unset or gone. Its messages are shown: "(was 1a2b3c4)" restores a branch.
-    result = git(repo, "branch", "-d", "--", branch.name, ok=(0, 1))
+    # Without force, git refuses a branch that is not merged into its upstream, or into HEAD when
+    # the upstream is unset or gone. Its messages are shown: "(was 1a2b3c4)" restores a branch.
+    result = git(repo, "branch", "-D" if force else "-d", "--", branch.name, ok=(0, 1))
     print(printable(result.stdout), end="")
     print(printable(result.stderr), end="", file=sys.stderr)
     return result.returncode == 0
@@ -145,9 +152,9 @@ def delete(repo: str, branch: Branch) -> bool:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="git-cleaner",
-        description="List local branches that are fully merged into the default branch. "
-        "Nothing is deleted unless --delete is given.",
-        epilog="Exit status: 0 if nothing is left to clean, 1 if merged branches remain, "
+        description="List local branches that are fully merged into the default branch, or "
+        "whose upstream branch is gone. Nothing is deleted unless --delete is given.",
+        epilog="Exit status: 0 if nothing is left to clean, 1 if listed branches remain, "
         "2 on errors.",
     )
     parser.add_argument(
@@ -156,36 +163,54 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--delete",
         action="store_true",
-        help="delete the listed branches with `git branch -d` after a y/N prompt",
+        help="delete the merged branches with `git branch -d` after a y/N prompt",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="with --delete, also delete branches whose upstream is gone, with `git branch -D`",
     )
     parser.add_argument("--yes", action="store_true", help="with --delete, do not prompt")
     parser.add_argument("--version", action="version", version=version("isumitjha-git-cleaner"))
     args = parser.parse_args(argv)
-    if args.yes and not args.delete:
-        parser.error("--yes only applies with --delete")
+    if (args.yes or args.force) and not args.delete:
+        parser.error("--yes and --force only apply with --delete")
     try:
         branches = local_branches(args.path)
         default = default_branch(args.path, {branch.name for branch in branches})
         merged = merged_into(args.path, default)
-        found = [
-            branch
-            for branch in branches
-            if branch.name in merged and branch.name != default and not branch.checked_out
+        candidates = [
+            branch for branch in branches if branch.name != default and not branch.checked_out
         ]
         names = {branch.name for branch in branches} | worktree_branches(args.path)
-        found = skip_case_clashes(found, names)
-        if not found:
-            print(printable(f"No merged branches to clean up (default branch: {default})."))
+        found = [branch for branch in candidates if branch.name in merged]
+        gone = [branch for branch in candidates if branch.gone and branch.name not in merged]
+        found, gone = skip_case_clashes(found, names), skip_case_clashes(gone, names)
+        if not found and not gone:
+            print(printable(f"Nothing to clean up (default branch: {default})."))
             return 0
-        print(render(f"Merged into {default}", found))
+        sections = {
+            f"Merged into {default}": found,
+            f"Upstream gone, not merged into {default}": gone,
+        }
+        print(render(sections))
         if not args.delete:
             return 1
-        count = f"{len(found)} branch" if len(found) == 1 else f"{len(found)} branches"
-        if not args.yes and not confirm(f"Delete {count} with `git branch -d`?"):
+        forced = gone if args.force else []
+        if gone and not forced:
+            print("Branches whose upstream is gone are kept; add --force to delete them too.")
+        targets = found + forced
+        if not targets:
+            return 1
+        count = f"{len(targets)} branch" if len(targets) == 1 else f"{len(targets)} branches"
+        method = "`git branch -d`, or `-D` if the upstream is gone" if forced else "`git branch -d`"
+        if not args.yes and not confirm(f"Delete {count} with {method}?"):
             print("Nothing deleted.")
             return 1
-        kept = [branch for branch in found if not delete(args.path, branch)]
-        return 1 if kept else 0
+        deleted = [
+            branch for branch in targets if delete(args.path, branch, force=branch in forced)
+        ]
+        return 0 if len(deleted) == len(found) + len(gone) else 1
     except GitError as exc:
         parser.exit(2, printable(f"git-cleaner: {exc}\n"))
 

@@ -3,7 +3,7 @@
 [![CI](https://github.com/isumitjha/git-cleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/isumitjha/git-cleaner/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Every merged pull request leaves a local branch behind. A few months later `git branch` scrolls off the screen, and cleaning up by hand means checking each branch, where one wrong `git branch -D` throws away work that was never merged. `git-cleaner` lists the branches that are fully merged into your default branch and, only when you ask, deletes them with `git branch -d`, which refuses to delete unmerged work.
+Every merged pull request leaves a local branch behind. A few months later `git branch` scrolls off the screen, and cleaning up by hand means checking each branch, where one wrong `git branch -D` throws away work that was never merged. `git-cleaner` lists the branches that are fully merged into your default branch and, only when you ask, deletes them with `git branch -d`, which refuses to delete unmerged work. Branches of squash-merged pull requests are found too, once git knows their remote branch was deleted.
 
 ## Install
 
@@ -40,14 +40,30 @@ Each line shows a branch, the age of its last commit and that commit's subject. 
 
 | Exit code | Meaning |
 | --------- | ------- |
-| 0 | Nothing left to clean: no merged branches, or all of them were deleted |
-| 1 | Merged branches remain: report mode, the prompt was declined, or a deletion was refused or skipped |
+| 0 | Nothing left to clean: none found, or all of them were deleted |
+| 1 | Listed branches remain: report mode, the prompt was declined, a deletion was refused or skipped, or `--force` was not given |
 | 2 | Invalid options, not a git repository, no default branch, or git is missing or failed |
+
+### Squash- and rebase-merged pull requests
+
+A squash or rebase merge puts new commits on the default branch, so git never sees the pull request's branch as merged. Once the host deletes the remote branch, the local branch's upstream is gone, and `git-cleaner` lists it separately. It never fetches by itself: run `git fetch --prune` first so git knows which remote branches were deleted.
+
+```console
+$ git fetch --prune && git-cleaner
+Merged into main:
+  feature/login    3 weeks ago   Add login form
+  fix/readme-typo  3 months ago  Fix typo in README
+Upstream gone, not merged into main:
+  feature/search   5 days ago    Add search box
+```
+
+`--delete` keeps these branches, because deleting them takes `git branch -D`. Add `--force` to delete them too, once you have checked the list: `-D` also discards commits that were never pushed.
 
 ## Safety
 
 - Read-only unless you pass `--delete`, and `--delete` asks first unless you add `--yes`. Only `y` or `yes`, in any case, counts as a yes; anything else, or no input at all, means no.
-- Deletes with `git branch -d`, never `-D`. git itself refuses to delete a branch that is not merged into its upstream branch, or into the current branch when there is no upstream to check, so run `--delete` from the default branch.
+- Deletes merged branches with `git branch -d`. git itself refuses to delete a branch that is not merged into its upstream branch, or into the current branch when there is no upstream to check, so run `--delete` from the default branch.
+- Uses `git branch -D` only for branches whose upstream on a remote is gone, and only with `--force`. A branch that tracks a local branch, such as `develop`, is never listed as gone.
 - Never lists the default branch or a branch that is checked out, here or in another worktree. A branch in the middle of a rebase can still be listed, because HEAD is detached until the rebase ends, but git refuses to delete it.
 - Skips, with a warning, a branch whose name differs from another branch's only in case, such as `Feature` and `feature`. On a case-insensitive file system, the default on macOS and Windows, git can read one from the other's file and delete the wrong branch, even a checked-out one.
 - Right before deleting a branch, checks that it still points to the commit that was listed, and skips it otherwise.
@@ -67,7 +83,6 @@ Tests build throwaway repositories with the real `git`, isolated from your git c
 
 ## Roadmap
 
-- Branches whose upstream is gone, such as squash-merged pull requests
 - Keep branches that match a pattern, such as `release/*`
 - Unmerged branches with no commits for a given number of days
 
