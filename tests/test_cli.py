@@ -27,6 +27,16 @@ def repo(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture
+def origin(repo):
+    """A local bare repository as `origin`, with main pushed and tracked."""
+    path = repo.parent / "origin.git"
+    git(repo.parent, "init", "-q", "--bare", str(path))
+    git(repo, "remote", "add", "origin", str(path))
+    git(repo, "push", "-q", "-u", "origin", "main")
+    return path
+
+
 def branch(repo, name, merged=True):
     """Create `name` with one commit of its own and, if `merged`, merge it into main."""
     git(repo, "switch", "-q", "-c", name)
@@ -34,6 +44,12 @@ def branch(repo, name, merged=True):
     git(repo, "switch", "-q", "main")
     if merged:
         git(repo, "merge", "-q", "--no-ff", "--no-edit", name)
+
+
+def delete_upstream(repo, name):
+    """Push `name`, then delete it on the remote, as a host does after merging a pull request."""
+    git(repo, "push", "-q", "-u", "origin", name)
+    git(repo, "push", "-q", "origin", "--delete", name)
 
 
 def branches(repo):
@@ -59,21 +75,22 @@ def test_reports_merged_branches_without_deleting(repo, capsys):
 def test_nothing_to_clean_exits_zero(repo, capsys):
     branch(repo, "feature/wip", merged=False)
     assert main([str(repo)]) == 0
-    assert "No merged branches to clean up (default branch: main)" in capsys.readouterr().out
+    assert "Nothing to clean up (default branch: main)" in capsys.readouterr().out
 
 
 def test_render_aligns_columns():
     text = render(
-        "Merged into main",
-        [
-            Branch("feature/login", "", False, "3 weeks ago", "Add login form"),
-            Branch("fix/typo", "", False, "2 months ago", ""),
-        ],
+        {
+            "Merged into main": [Branch("fix/typo", "", False, False, "2 months ago", "")],
+            "Empty": [],
+            "Upstream gone": [Branch("feature/login", "", False, True, "3 weeks ago", "Add login")],
+        }
     )
     assert text.splitlines() == [
         "Merged into main:",
-        "  feature/login  3 weeks ago   Add login form",
         "  fix/typo       2 months ago",
+        "Upstream gone:",
+        "  feature/login  3 weeks ago   Add login",
     ]
 
 
@@ -162,7 +179,7 @@ def test_branches_whose_names_differ_only_in_case_are_skipped(repo, capsys):
     tip = git(repo, "rev-parse", "HEAD").strip()
     assert main([str(repo), "--delete", "--yes"]) == 0
     captured = capsys.readouterr()
-    assert "No merged branches to clean up" in captured.out
+    assert "Nothing to clean up" in captured.out
     assert "skipped Feature: another branch name differs only in case" in captured.err
     assert git(repo, "rev-parse", "refs/heads/feature").strip() == tip
     assert branches(repo) == ["Feature", "feature", "main"]
@@ -177,23 +194,92 @@ def test_branch_checked_out_under_another_case_is_skipped(repo, capsys):
     assert branches(repo) == ["feature", "main"]
 
 
-def test_branches_that_moved_after_listing_are_kept(repo, monkeypatch, capsys):
+def test_branches_that_moved_after_listing_are_kept(repo, origin, monkeypatch, capsys):
     branch(repo, "feature/login")
+    branch(repo, "feature/search", merged=False)
+    delete_upstream(repo, "feature/search")
 
     def answer(prompt):
-        git(repo, "branch", "-f", "feature/login", "main~1")
+        for name in ("feature/login", "feature/search"):
+            git(repo, "branch", "-f", name, "main~1")
         return "y"
 
     monkeypatch.setattr("builtins.input", answer)
-    assert main([str(repo), "--delete"]) == 1
-    expected = "skipped feature/login: it does not point to the commit that was listed"
-    assert expected in capsys.readouterr().err
-    assert branches(repo) == ["feature/login", "main"]
+    assert main([str(repo), "--delete", "--force"]) == 1
+    errors = capsys.readouterr().err
+    for name in ("feature/login", "feature/search"):
+        assert f"skipped {name}: it does not point to the commit that was listed" in errors
+    assert branches(repo) == ["feature/login", "feature/search", "main"]
 
 
-def test_yes_needs_delete(repo):
+def test_reports_branches_whose_upstream_is_gone(repo, origin, capsys):
+    branch(repo, "feature/login")
+    branch(repo, "feature/search", merged=False)  # squash-merged on the host
+    branch(repo, "feature/wip", merged=False)
+    delete_upstream(repo, "feature/login")
+    delete_upstream(repo, "feature/search")
+    git(repo, "push", "-q", "-u", "origin", "feature/wip")
+    assert main([str(repo)]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Merged into main:"
+    assert lines[2] == "Upstream gone, not merged into main:"
+    assert [line.split()[0] for line in lines] == [
+        "Merged",
+        "feature/login",
+        "Upstream",
+        "feature/search",
+    ]
+
+
+def test_gone_branches_are_kept_without_force(repo, origin, capsys):
+    branch(repo, "feature/login")
+    branch(repo, "feature/search", merged=False)
+    delete_upstream(repo, "feature/search")
+    assert main([str(repo), "--delete", "--yes"]) == 1
+    assert "add --force to delete them too" in capsys.readouterr().out
+    assert branches(repo) == ["feature/search", "main"]
+
+
+def test_force_deletes_gone_branches_only(repo, origin, monkeypatch, capsys):
+    branch(repo, "feature/login")
+    branch(repo, "feature/search", merged=False)
+    branch(repo, "feature/wip", merged=False)
+    delete_upstream(repo, "feature/search")
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    assert main([str(repo), "--delete", "--force"]) == 0
+    output = capsys.readouterr().out
+    assert "Delete 2 branches with `git branch -d`, or `-D` if the upstream is gone?" in output
+    assert branches(repo) == ["feature/wip", "main"]
+
+
+def test_force_skips_branches_whose_names_differ_only_in_case(repo, origin, capsys):
+    branch(repo, "Feature", merged=False)
+    delete_upstream(repo, "Feature")
+    git(repo, "pack-refs", "--all")
+    git(repo, "switch", "-q", "-c", "feature")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "Not pushed")
+    tip = git(repo, "rev-parse", "HEAD").strip()
+    assert main([str(repo), "--delete", "--force", "--yes"]) == 0
+    assert "skipped Feature: another branch name differs only in case" in capsys.readouterr().err
+    assert git(repo, "rev-parse", "refs/heads/feature").strip() == tip
+    assert branches(repo) == ["Feature", "feature", "main"]
+
+
+def test_a_deleted_local_upstream_is_not_gone(repo, capsys):
+    branch(repo, "develop")
+    git(repo, "switch", "-q", "--track", "-c", "topic", "develop")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "Not pushed")
+    git(repo, "switch", "-q", "main")
+    assert main([str(repo), "--delete", "--yes"]) == 0  # deletes develop, which is merged
+    assert main([str(repo), "--delete", "--force", "--yes"]) == 0
+    assert "Nothing to clean up" in capsys.readouterr().out
+    assert branches(repo) == ["main", "topic"]
+
+
+@pytest.mark.parametrize("flag", ["--yes", "--force"])
+def test_yes_and_force_need_delete(repo, flag):
     with pytest.raises(SystemExit) as exc:
-        main([str(repo), "--yes"])
+        main([str(repo), flag])
     assert exc.value.code == 2
 
 
