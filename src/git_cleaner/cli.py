@@ -1,6 +1,7 @@
 """List local git branches that are merged or whose upstream is gone, and delete them safely."""
 
 import argparse
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -171,6 +172,14 @@ def main(argv: list[str] | None = None) -> int:
         help="with --delete, also delete branches whose upstream is gone, with `git branch -D`",
     )
     parser.add_argument("--yes", action="store_true", help="with --delete, do not prompt")
+    parser.add_argument(
+        "--keep",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="never list or delete branches matching this name or pattern, such as 'release/*' "
+        "(repeatable)",
+    )
     parser.add_argument("--version", action="version", version=version("isumitjha-git-cleaner"))
     args = parser.parse_args(argv)
     if (args.yes or args.force) and not args.delete:
@@ -180,7 +189,11 @@ def main(argv: list[str] | None = None) -> int:
         default = default_branch(args.path, {branch.name for branch in branches})
         merged = merged_into(args.path, default)
         candidates = [
-            branch for branch in branches if branch.name != default and not branch.checked_out
+            branch
+            for branch in branches
+            if branch.name != default
+            and not branch.checked_out
+            and not any(fnmatch.fnmatchcase(branch.name, pattern) for pattern in args.keep)
         ]
         names = {branch.name for branch in branches} | worktree_branches(args.path)
         found = [branch for branch in candidates if branch.name in merged]

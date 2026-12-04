@@ -276,6 +276,22 @@ def test_a_deleted_local_upstream_is_not_gone(repo, capsys):
     assert branches(repo) == ["main", "topic"]
 
 
+def test_keep_protects_matching_branches(repo, capsys):
+    for name in ("develop", "release/1.0", "release/1.1", "feature/login"):
+        branch(repo, name)
+    assert main([str(repo), "--keep", "develop", "--keep", "release/*", "--delete", "--yes"]) == 0
+    assert listed(capsys.readouterr().out) == ["feature/login"]
+    assert branches(repo) == ["develop", "main", "release/1.0", "release/1.1"]
+
+
+def test_keep_protects_gone_branches_from_force(repo, origin, capsys):
+    branch(repo, "release/2.0", merged=False)
+    delete_upstream(repo, "release/2.0")
+    assert main([str(repo), "--keep", "release/*", "--delete", "--force", "--yes"]) == 0
+    assert "Nothing to clean up" in capsys.readouterr().out
+    assert branches(repo) == ["main", "release/2.0"]
+
+
 @pytest.mark.parametrize("flag", ["--yes", "--force"])
 def test_yes_and_force_need_delete(repo, flag):
     with pytest.raises(SystemExit) as exc:

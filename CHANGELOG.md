@@ -7,6 +7,7 @@ Notable changes to this project. The format follows [Keep a Changelog](https://k
 ### Added
 
 - List branches whose upstream is gone (`[gone]` after `git fetch --prune`), such as those of squash-merged pull requests. `--delete --force` deletes them with `git branch -D`; without `--force` they are kept.
+- `--keep PATTERN`, repeatable, protects long-lived branches such as `develop` or `release/*`: matching branches are never listed or deleted.
 
 ## [0.1.0]
 

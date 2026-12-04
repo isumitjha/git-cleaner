@@ -59,12 +59,20 @@ Upstream gone, not merged into main:
 
 `--delete` keeps these branches, because deleting them takes `git branch -D`. Add `--force` to delete them too, once you have checked the list: `-D` also discards commits that were never pushed.
 
+### Long-lived branches
+
+Branches such as `develop` or `release/*` are often fully merged right after a release, but you want to keep them. `--keep` takes a branch name or a shell-style pattern, in which `*` also matches `/`, and can be repeated; matching branches are never listed or deleted. Quote patterns so the shell leaves them alone.
+
+```sh
+git-cleaner --keep develop --keep 'release/*' --delete
+```
+
 ## Safety
 
 - Read-only unless you pass `--delete`, and `--delete` asks first unless you add `--yes`. Only `y` or `yes`, in any case, counts as a yes; anything else, or no input at all, means no.
 - Deletes merged branches with `git branch -d`. git itself refuses to delete a branch that is not merged into its upstream branch, or into the current branch when there is no upstream to check, so run `--delete` from the default branch.
 - Uses `git branch -D` only for branches whose upstream on a remote is gone, and only with `--force`. A branch that tracks a local branch, such as `develop`, is never listed as gone.
-- Never lists the default branch or a branch that is checked out, here or in another worktree. A branch in the middle of a rebase can still be listed, because HEAD is detached until the rebase ends, but git refuses to delete it.
+- Never lists the default branch, a branch that is checked out here or in another worktree, or a branch that matches `--keep`. A branch in the middle of a rebase can still be listed, because HEAD is detached until the rebase ends, but git refuses to delete it.
 - Skips, with a warning, a branch whose name differs from another branch's only in case, such as `Feature` and `feature`. On a case-insensitive file system, the default on macOS and Windows, git can read one from the other's file and delete the wrong branch, even a checked-out one.
 - Right before deleting a branch, checks that it still points to the commit that was listed, and skips it otherwise.
 - git prints the commit each deleted branch pointed to; `git branch <name> <commit>` brings it back.
@@ -83,7 +91,6 @@ Tests build throwaway repositories with the real `git`, isolated from your git c
 
 ## Roadmap
 
-- Keep branches that match a pattern, such as `release/*`
 - Unmerged branches with no commits for a given number of days
 
 ## License
