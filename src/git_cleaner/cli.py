@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -15,7 +16,7 @@ from importlib.metadata import version
 FORMAT = (
     "%(refname:lstrip=2)%00%(objectname)%00%(worktreepath)%00"
     "%(upstream:remotename)%00%(upstream:track)%00"
-    "%(committerdate:relative)%00%(contents:subject)%00"
+    "%(committerdate:unix)%00%(committerdate:relative)%00%(contents:subject)%00"
 )
 
 
@@ -29,6 +30,7 @@ class Branch:
     commit: str
     checked_out: bool
     gone: bool  # the branch it tracks on a remote no longer exists
+    timestamp: int
     age: str
     subject: str
 
@@ -66,8 +68,16 @@ def local_branches(repo: str) -> list[Branch]:
     output = git(repo, "for-each-ref", f"--format={FORMAT}", "refs/heads/").stdout
     records = (record.split("\0") for record in output.split("\0\n") if record)
     return [
-        Branch(name, commit, bool(worktree), remote != "." and track == "[gone]", age, subject)
-        for name, commit, worktree, remote, track, age, subject in records
+        Branch(
+            name,
+            commit,
+            bool(worktree),
+            remote != "." and track == "[gone]",
+            int(timestamp),
+            age,
+            subject,
+        )
+        for name, commit, worktree, remote, track, timestamp, age, subject in records
     ]
 
 
@@ -150,6 +160,13 @@ def delete(repo: str, branch: Branch, force: bool) -> bool:
     return result.returncode == 0
 
 
+def days(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= 36500:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of days from 1 to 36500")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="git-cleaner",
@@ -180,6 +197,13 @@ def main(argv: list[str] | None = None) -> int:
         help="never list or delete branches matching this name or pattern, such as 'release/*' "
         "(repeatable)",
     )
+    parser.add_argument(
+        "--stale",
+        type=days,
+        metavar="DAYS",
+        help="also list unmerged branches whose last commit is older than DAYS days; "
+        "they are never deleted",
+    )
     parser.add_argument("--version", action="version", version=version("isumitjha-git-cleaner"))
     args = parser.parse_args(argv)
     if (args.yes or args.force) and not args.delete:
@@ -199,13 +223,22 @@ def main(argv: list[str] | None = None) -> int:
         found = [branch for branch in candidates if branch.name in merged]
         gone = [branch for branch in candidates if branch.gone and branch.name not in merged]
         found, gone = skip_case_clashes(found, names), skip_case_clashes(gone, names)
-        if not found and not gone:
-            print(printable(f"Nothing to clean up (default branch: {default})."))
-            return 0
         sections = {
             f"Merged into {default}": found,
             f"Upstream gone, not merged into {default}": gone,
         }
+        if args.stale:
+            cutoff = time.time() - args.stale * 24 * 60 * 60
+            stale = [
+                branch
+                for branch in candidates
+                if branch.timestamp < cutoff and branch.name not in merged and not branch.gone
+            ]
+            title = f"Unmerged, last commit over {args.stale} days ago (report only)"
+            sections[title] = skip_case_clashes(stale, names)
+        if not any(sections.values()):
+            print(printable(f"Nothing to clean up (default branch: {default})."))
+            return 0
         print(render(sections))
         if not args.delete:
             return 1
@@ -223,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         deleted = [
             branch for branch in targets if delete(args.path, branch, force=branch in forced)
         ]
-        return 0 if len(deleted) == len(found) + len(gone) else 1
+        return 0 if len(deleted) == sum(len(group) for group in sections.values()) else 1
     except GitError as exc:
         parser.exit(2, printable(f"git-cleaner: {exc}\n"))
 

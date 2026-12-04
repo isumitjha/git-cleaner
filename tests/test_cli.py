@@ -81,9 +81,11 @@ def test_nothing_to_clean_exits_zero(repo, capsys):
 def test_render_aligns_columns():
     text = render(
         {
-            "Merged into main": [Branch("fix/typo", "", False, False, "2 months ago", "")],
+            "Merged into main": [Branch("fix/typo", "", False, False, 0, "2 months ago", "")],
             "Empty": [],
-            "Upstream gone": [Branch("feature/login", "", False, True, "3 weeks ago", "Add login")],
+            "Upstream gone": [
+                Branch("feature/login", "", False, True, 0, "3 weeks ago", "Add login")
+            ],
         }
     )
     assert text.splitlines() == [
@@ -290,6 +292,50 @@ def test_keep_protects_gone_branches_from_force(repo, origin, capsys):
     assert main([str(repo), "--keep", "release/*", "--delete", "--force", "--yes"]) == 0
     assert "Nothing to clean up" in capsys.readouterr().out
     assert branches(repo) == ["main", "release/2.0"]
+
+
+def test_stale_reports_old_unmerged_branches_but_never_deletes_them(repo, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T12:00:00Z")
+    branch(repo, "spike/graphql", merged=False)
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    branch(repo, "feature/wip", merged=False)
+    branch(repo, "feature/login")
+    assert main([str(repo)]) == 1
+    assert listed(capsys.readouterr().out) == ["feature/login"]
+    assert main([str(repo), "--stale", "90", "--delete", "--force", "--yes"]) == 1
+    output = capsys.readouterr().out
+    assert "Unmerged, last commit over 90 days ago (report only):\n  spike/graphql" in output
+    assert listed(output) == ["feature/login", "spike/graphql"]
+    assert branches(repo) == ["feature/wip", "main", "spike/graphql"]
+
+
+def test_old_merged_and_gone_branches_are_listed_once(repo, origin, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T12:00:00Z")
+    branch(repo, "feature/login")
+    branch(repo, "feature/search", merged=False)
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    delete_upstream(repo, "feature/search")
+    assert main([str(repo), "--stale", "90"]) == 1
+    assert listed(capsys.readouterr().out) == ["feature/login", "feature/search"]
+
+
+def test_stale_skips_branches_whose_names_differ_only_in_case(repo, monkeypatch, capsys):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T12:00:00Z")
+    branch(repo, "spike/Graphql", merged=False)
+    git(repo, "pack-refs", "--all")
+    branch(repo, "spike/graphql", merged=False)
+    assert main([str(repo), "--stale", "90"]) == 0
+    captured = capsys.readouterr()
+    assert "Nothing to clean up" in captured.out
+    assert "skipped spike/Graphql: another branch name differs only in case" in captured.err
+    assert "skipped spike/graphql: another branch name differs only in case" in captured.err
+
+
+@pytest.mark.parametrize("days", ["0", "-5", "abc", "36501", "9" * 400])
+def test_stale_needs_1_to_36500_days(repo, days):
+    with pytest.raises(SystemExit) as exc:
+        main([str(repo), "--stale", days])
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize("flag", ["--yes", "--force"])

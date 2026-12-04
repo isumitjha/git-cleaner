@@ -41,7 +41,7 @@ Each line shows a branch, the age of its last commit and that commit's subject. 
 | Exit code | Meaning |
 | --------- | ------- |
 | 0 | Nothing left to clean: none found, or all of them were deleted |
-| 1 | Listed branches remain: report mode, the prompt was declined, a deletion was refused or skipped, or `--force` was not given |
+| 1 | Listed branches remain, for example in report mode, after declining the prompt, or when a deletion was refused or skipped |
 | 2 | Invalid options, not a git repository, no default branch, or git is missing or failed |
 
 ### Squash- and rebase-merged pull requests
@@ -67,11 +67,27 @@ Branches such as `develop` or `release/*` are often fully merged right after a r
 git-cleaner --keep develop --keep 'release/*' --delete
 ```
 
+### Old unmerged branches
+
+`--stale DAYS` also lists unmerged branches whose last commit is more than DAYS days old, such as abandoned experiments. They are only reported: neither `--delete` nor `--force` deletes them, because they may hold the only copy of some work. Delete the ones you are sure about with `git branch -D`.
+
+```console
+$ git-cleaner --stale 90
+Merged into main:
+  feature/login    3 weeks ago   Add login form
+  fix/readme-typo  3 months ago  Fix typo in README
+Upstream gone, not merged into main:
+  feature/search   5 days ago    Add search box
+Unmerged, last commit over 90 days ago (report only):
+  spike/graphql    9 months ago  Try a GraphQL client
+```
+
 ## Safety
 
 - Read-only unless you pass `--delete`, and `--delete` asks first unless you add `--yes`. Only `y` or `yes`, in any case, counts as a yes; anything else, or no input at all, means no.
 - Deletes merged branches with `git branch -d`. git itself refuses to delete a branch that is not merged into its upstream branch, or into the current branch when there is no upstream to check, so run `--delete` from the default branch.
 - Uses `git branch -D` only for branches whose upstream on a remote is gone, and only with `--force`. A branch that tracks a local branch, such as `develop`, is never listed as gone.
+- Never deletes the branches that `--stale` reports.
 - Never lists the default branch, a branch that is checked out here or in another worktree, or a branch that matches `--keep`. A branch in the middle of a rebase can still be listed, because HEAD is detached until the rebase ends, but git refuses to delete it.
 - Skips, with a warning, a branch whose name differs from another branch's only in case, such as `Feature` and `feature`. On a case-insensitive file system, the default on macOS and Windows, git can read one from the other's file and delete the wrong branch, even a checked-out one.
 - Right before deleting a branch, checks that it still points to the commit that was listed, and skips it otherwise.
@@ -88,10 +104,6 @@ uv run pytest
 ```
 
 Tests build throwaway repositories with the real `git`, isolated from your git config, so they run offline. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
-
-## Roadmap
-
-- Unmerged branches with no commits for a given number of days
 
 ## License
 
